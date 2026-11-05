@@ -1,1 +1,56 @@
 # index.html
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SportIQ — Análisis deportivo</title>
+<style>
+:root{--bg:#0b1220;--panel:#121d30;--panel2:#18263c;--text:#edf3fb;--muted:#9aabc2;--green:#43d19e;--line:#263750;--gold:#f5c96a;--red:#ff8c8c}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(circle at top right,#172b42 0,#0b1220 42%);color:var(--text);font:15px/1.5 system-ui,Segoe UI,Arial,sans-serif}
+.wrap{max-width:1120px;margin:auto;padding:28px 18px 60px}.top{display:flex;justify-content:space-between;align-items:center;gap:16px;margin-bottom:34px}
+.brand{display:flex;align-items:center;gap:10px;font-size:21px;font-weight:800}.logo{display:grid;place-items:center;width:40px;height:40px;border-radius:13px;background:linear-gradient(135deg,#43d19e,#148b72);color:#071b17;font-size:22px}
+.pill{border:1px solid #2c465e;color:var(--green);padding:6px 11px;border-radius:99px;font-size:12px}
+h1{font-size:clamp(30px,5vw,48px);line-height:1.05;margin:0 0 12px}.sub{color:var(--muted);max-width:700px;margin:0 0 26px}
+.tabs{display:flex;gap:9px;flex-wrap:wrap;margin:24px 0}.tab,.refresh{border:1px solid var(--line);background:var(--panel);color:var(--muted);padding:10px 15px;border-radius:12px;cursor:pointer;font-weight:650}.tab.active{background:var(--green);color:#06231a;border-color:var(--green)}.refresh{color:var(--green)}
+.sectionhead{display:flex;justify-content:space-between;align-items:end;gap:12px;margin:28px 0 14px}.sectionhead h2{margin:0;font-size:22px}.small,.muted{color:var(--muted)}.small{font-size:12px}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}.card{background:linear-gradient(145deg,var(--panel),#101a2b);border:1px solid var(--line);border-radius:17px;padding:18px;min-width:0}
+.tag{font-size:11px;color:var(--gold);text-transform:uppercase;letter-spacing:.8px;font-weight:800}.match{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:13px 0}.team{font-size:16px;font-weight:750;min-width:0;overflow-wrap:anywhere}.score{font-size:21px;font-weight:850;white-space:nowrap}.status{font-size:12px;color:var(--green);margin-top:5px}.meta{display:flex;justify-content:space-between;gap:10px;border-top:1px solid var(--line);padding-top:10px;color:var(--muted);font-size:12px}
+.state{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:18px;color:var(--muted)}.error{color:var(--red)}.notice{margin:18px 0;padding:13px 15px;border:1px solid #66552c;background:#2c2618;color:#f4d991;border-radius:12px;font-size:13px}
+.tools{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}.tools .card h3{margin:0 0 5px}.powered{text-align:center;margin-top:28px;font-size:12px;color:var(--muted)}a{color:var(--green)}
+@media(max-width:720px){.grid,.tools{grid-template-columns:1fr}.top{align-items:flex-start}.sectionhead{align-items:flex-start;flex-direction:column}}
+</style></head>
+<body><main class="wrap">
+<header class="top"><div class="brand"><div class="logo">S</div>SportIQ</div><span class="pill">DATOS DEPORTIVOS</span></header>
+<h1>Analiza antes de pronosticar.</h1>
+<p class="sub">Consulta marcadores y partidos recientes de varios deportes. Después ampliaremos el panel con estadísticas avanzadas y análisis comparativo.</p>
+<div class="tabs" role="tablist" aria-label="Deportes">
+<button class="tab active" data-sport="football">⚽ Fútbol</button><button class="tab" data-sport="basketball">🏀 Básquet</button><button class="tab" data-sport="tennis">🎾 Tenis</button><button class="tab" data-sport="cricket">🏏 Cricket</button>
+</div>
+<div class="sectionhead"><div><div class="tag">Datos consultados en línea</div><h2 id="heading">Partidos de fútbol</h2><div class="small" id="updated">Preparando consulta…</div></div><button class="refresh" id="refresh">↻ Actualizar</button></div>
+<div id="matches" class="grid"><div class="state">Cargando partidos…</div></div>
+<div class="notice"><b>Nota:</b> un marcador o una estadística no garantiza el resultado de un partido. SportIQ es una herramienta informativa, no ofrece garantías ni recomendaciones de apuestas. La disponibilidad y profundidad de los datos varía según deporte y competición.</div>
+<div class="sectionhead"><div><div class="tag">Próximas mejoras</div><h2>Tu espacio de análisis</h2></div></div>
+<div class="tools">
+<div class="card"><h3>📊 Comparador</h3><p class="muted">Comparar forma reciente, rendimiento y estadísticas cuando la fuente las proporcione.</p></div>
+<div class="card"><h3>🎯 Probabilidades</h3><p class="muted">Estimar probabilidades a partir de muestras suficientes y explicar sus limitaciones.</p></div>
+<div class="card"><h3>🗂️ Historial</h3><p class="muted">Guardar pronósticos y medir resultados para evaluar el método.</p></div>
+</div>
+<div class="powered">Datos deportivos proporcionados por <a href="https://sportscore.com/" target="_blank" rel="noopener">SportScore</a> · API pública con atribución.</div>
+</main>
+<script>
+const names={football:"fútbol",basketball:"básquet",tennis:"tenis",cricket:"cricket"};
+let current="football";
+const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+function statusText(m){return m.status_text||m.status||"Estado no indicado"}
+function scoreText(m){const h=m.home_score,a=m.away_score;return h!=null&&a!=null?`${esc(h)} – ${esc(a)}`:"vs"}
+function matchCard(m){const home=m.home||m.home_team||"Equipo local";const away=m.away||m.away_team||"Equipo visitante";const date=m.time||m.date||m.start_time;let when="";if(date){const d=new Date(date);if(!isNaN(d))when=d.toLocaleString("es-PE",{dateStyle:"medium",timeStyle:"short"})}
+return `<article class="card"><div class="tag">${esc(m.competition||m.league||m.tournament||"Partido")}</div><div class="match"><div class="team">${esc(home)}</div><div class="score">${scoreText(m)}</div><div class="team" style="text-align:right">${esc(away)}</div></div><div class="meta"><span>${esc(statusText(m))}</span><span>${esc(when)}</span></div></article>`}
+async function load(s=current){current=s;document.getElementById("heading").textContent="Partidos de "+names[s];document.getElementById("updated").textContent="Consultando fuente deportiva…";document.getElementById("matches").innerHTML='<div class="state">Cargando datos reales…</div>';
+try{const url=`https://sportscore.com/api/widget/matches/?sport=${encodeURIComponent(s)}&limit=20`;const r=await fetch(url,{headers:{Accept:"application/json"}});if(!r.ok)throw new Error("La fuente respondió HTTP "+r.status);const data=await r.json();const list=Array.isArray(data.matches)?data.matches:(Array.isArray(data.data)?data.data:[]);document.getElementById("updated").textContent="Última consulta: "+new Date().toLocaleTimeString("es-PE");
+if(!list.length){document.getElementById("matches").innerHTML='<div class="state">La fuente no devolvió partidos para este deporte en este momento. Prueba más tarde o cambia de deporte.</div>';return}
+document.getElementById("matches").innerHTML=list.map(matchCard).join("");
+}catch(e){document.getElementById("updated").textContent="No se pudo actualizar";document.getElementById("matches").innerHTML=`<div class="state error">No pudimos obtener los datos: ${esc(e.message)}. Comprueba tu conexión e inténtalo de nuevo.</div>`}}
+document.querySelectorAll(".tab").forEach(b=>b.addEventListener("click",()=>{document.querySelectorAll(".tab").forEach(x=>x.classList.remove("active"));b.classList.add("active");load(b.dataset.sport)}));
+document.getElementById("refresh").addEventListener("click",()=>load());
+load();setInterval(()=>load(),120000);
+</script></body></html>
