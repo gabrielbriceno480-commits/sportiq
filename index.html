@@ -37,20 +37,141 @@ h1{font-size:clamp(30px,5vw,48px);line-height:1.05;margin:0 0 12px}.sub{color:va
 </div>
 <div class="powered">Datos deportivos proporcionados por <a href="https://sportscore.com/" target="_blank" rel="noopener">SportScore</a> · API pública con atribución.</div>
 </main>
+
 <script>
-const names={football:"fútbol",basketball:"básquet",tennis:"tenis",cricket:"cricket"};
-let current="football";
-const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-function statusText(m){return m.status_text||m.status||"Estado no indicado"}
-function scoreText(m){const h=m.home_score,a=m.away_score;return h!=null&&a!=null?`${esc(h)} – ${esc(a)}`:"vs"}
-function matchCard(m){const home=m.home||m.home_team||"Equipo local";const away=m.away||m.away_team||"Equipo visitante";const date=m.time||m.date||m.start_time;let when="";if(date){const d=new Date(date);if(!isNaN(d))when=d.toLocaleString("es-PE",{dateStyle:"medium",timeStyle:"short"})}
-return `<article class="card"><div class="tag">${esc(m.competition||m.league||m.tournament||"Partido")}</div><div class="match"><div class="team">${esc(home)}</div><div class="score">${scoreText(m)}</div><div class="team" style="text-align:right">${esc(away)}</div></div><div class="meta"><span>${esc(statusText(m))}</span><span>${esc(when)}</span></div></article>`}
-async function load(s=current){current=s;document.getElementById("heading").textContent="Partidos de "+names[s];document.getElementById("updated").textContent="Consultando fuente deportiva…";document.getElementById("matches").innerHTML='<div class="state">Cargando datos reales…</div>';
-try{const url=`https://sportscore.com/api/widget/matches/?sport=${encodeURIComponent(s)}&limit=20`;const r=await fetch(url,{headers:{Accept:"application/json"}});if(!r.ok)throw new Error("La fuente respondió HTTP "+r.status);const data=await r.json();const list=Array.isArray(data.matches)?data.matches:(Array.isArray(data.data)?data.data:[]);document.getElementById("updated").textContent="Última consulta: "+new Date().toLocaleTimeString("es-PE");
-if(!list.length){document.getElementById("matches").innerHTML='<div class="state">La fuente no devolvió partidos para este deporte en este momento. Prueba más tarde o cambia de deporte.</div>';return}
-document.getElementById("matches").innerHTML=list.map(matchCard).join("");
-}catch(e){document.getElementById("updated").textContent="No se pudo actualizar";document.getElementById("matches").innerHTML=`<div class="state error">No pudimos obtener los datos: ${esc(e.message)}. Comprueba tu conexión e inténtalo de nuevo.</div>`}}
-document.querySelectorAll(".tab").forEach(b=>b.addEventListener("click",()=>{document.querySelectorAll(".tab").forEach(x=>x.classList.remove("active"));b.classList.add("active");load(b.dataset.sport)}));
-document.getElementById("refresh").addEventListener("click",()=>load());
-load();setInterval(()=>load(),120000);
-</script></body></html>
+const API = "https://www.thesportsdb.com/api/v1/json/123/";
+const matches = document.getElementById("matches");
+const updated = document.getElementById("updated");
+
+function localDate(offset) {
+  const d = new Date();
+  d.setDate(d.getDate() + offset);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+function safe(value) {
+  return String(value ?? "").replace(/[&<>"']/g, c => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;",
+    '"': "&quot;", "'": "&#39;"
+  }[c]));
+}
+
+function formatDate(date) {
+  if (!date) return "Fecha no disponible";
+  const parts = date.split("-");
+  return `${parts[2]}/${parts[1]}/${parts[0]}`;
+}
+
+function makeCard(event) {
+  const home = event.strHomeTeam || "Local";
+  const away = event.strAwayTeam || "Visitante";
+  const hasScore =
+    event.intHomeScore !== null &&
+    event.intAwayScore !== null &&
+    event.intHomeScore !== "" &&
+    event.intAwayScore !== "";
+
+  const score = hasScore
+    ? `${safe(event.intHomeScore)} – ${safe(event.intAwayScore)}`
+    : "VS";
+
+  const status = event.strStatus ||
+    (hasScore ? "Resultado registrado" : "Programado");
+
+  return `
+    <article class="card">
+      <div class="tag">${safe(event.strLeague || "Fútbol")}</div>
+      <div class="match">
+        <div class="team">${safe(home)}</div>
+        <div class="score">${score}</div>
+        <div class="team" style="text-align:right">
+          ${safe(away)}
+        </div>
+      </div>
+      <div class="meta">
+        <span>${safe(status)}</span>
+        <span>${formatDate(event.dateEvent)} ${safe(event.strTime || "")}</span>
+      </div>
+    </article>
+  `;
+}
+
+async function loadFootball() {
+  matches.innerHTML =
+    '<div class="state">Consultando partidos de fútbol...</div>';
+  updated.textContent = "Conectando con TheSportsDB...";
+
+  try {
+    const requests = [];
+
+    // Consultamos los próximos 7 días
+    for (let i = 0; i < 7; i++) {
+      const date = localDate(i);
+      const url = `${API}eventsday.php?d=${date}&s=Soccer`;
+
+      requests.push(
+        fetch(url).then(response => {
+          if (!response.ok) {
+            throw new Error("Error HTTP " + response.status);
+          }
+          return response.json();
+        })
+      );
+    }
+
+    const results = await Promise.all(requests);
+    const allEvents = results.flatMap(data => data.events || []);
+
+    // Evitar partidos duplicados
+    const uniqueEvents = [
+      ...new Map(
+        allEvents.map(event => [event.idEvent, event])
+      ).values()
+    ];
+
+    uniqueEvents.sort((a, b) =>
+      `${a.dateEvent || ""} ${a.strTime || ""}`.localeCompare(
+        `${b.dateEvent || ""} ${b.strTime || ""}`
+      )
+    );
+
+    if (uniqueEvents.length === 0) {
+      matches.innerHTML =
+        '<div class="state">No encontramos partidos registrados para los próximos 7 días. Puede variar la cobertura de la fuente.</div>';
+    } else {
+      matches.innerHTML = uniqueEvents.map(makeCard).join("");
+    }
+
+    updated.textContent =
+      `Consulta actualizada: ${new Date().toLocaleTimeString("es-PE")}`;
+
+  } catch (error) {
+    matches.innerHTML =
+      `<div class="state error">
+        No pudimos consultar los partidos: ${safe(error.message)}.
+        Intenta actualizar más tarde.
+      </div>`;
+    updated.textContent = "Error de conexión";
+  }
+}
+
+// Por ahora activamos fútbol.
+// Los demás deportes se incorporarán en próximas etapas.
+document.querySelectorAll(".tab").forEach(button => {
+  if (button.dataset.sport !== "football") {
+    button.disabled = true;
+    button.title = "Próximamente";
+    button.style.opacity = "0.45";
+    button.style.cursor = "not-allowed";
+  }
+});
+
+document.getElementById("heading").textContent = "Partidos de fútbol";
+document.getElementById("refresh").addEventListener("click", loadFootball);
+
+loadFootball();
+</script>
+</body></html>
