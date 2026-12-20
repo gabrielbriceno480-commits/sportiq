@@ -1,7 +1,7 @@
 """Contexto previo al partido, sin actualizar la base estadística. Python 3.11+.
 No publica claves ni descarga artículos completos. GDELT indexa titulares, no verifica bajas.
 """
-import os, json, re, time, unicodedata, urllib.request, urllib.parse, urllib.error
+import os, json, re, time, socket, unicodedata, urllib.request, urllib.parse, urllib.error
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 ROOT=Path(__file__).resolve().parent
@@ -14,11 +14,12 @@ def request_json(url,key=None):
     # Do not forward the API key on a redirect.
     class NoRedirect(urllib.request.HTTPRedirectHandler):
         def redirect_request(self,*args,**kwargs): return None
-    headers={'User-Agent':'SportIQ-context/1.5.1','Accept':'application/json'}
+    headers={'User-Agent':'SportIQ-context/1.5.2','Accept':'application/json'}
     if key: headers['X-API-KEY']=key
     req=urllib.request.Request(url,headers=headers)
     with urllib.request.build_opener(NoRedirect()).open(req,timeout=18) as res:
-        return json.loads(res.read(5_000_000))
+        raw = res.read(5_000_000)
+        return json.loads(raw)
 
 def get_pitch(route,key): return request_json('https://api.pitchapi.dev/v1/'+route,key).get('data')
 
@@ -43,7 +44,7 @@ def get_news(name,now):
     query='('+ ' OR '.join('"'+a.replace('"','')+'"' for a in aliases)+') (football OR soccer OR futbol)'
     if len(aliases)==1: query='"'+aliases[0].replace('"','')+'" (football OR soccer OR futbol)'
     params={'query':query,'mode':'artlist','format':'json','maxrecords':25,'timespan':'3d','sort':'DateDesc'}
-    data=request_json('https://api.gdeltproject.org/api/v2/doc/doc?'+urllib.parse.urlencode(params))
+    data=request_json('https://api.gdeltproject.org/api/v2/doc/doc?'+urllib.parse.urlencode(params,quote_via=urllib.parse.quote))
     if not isinstance(data,dict) or not isinstance(data.get('articles'),list): raise ValueError('Formato no reconocido')
     items=[]; urls=set()
     for a in data['articles']:
@@ -55,6 +56,22 @@ def get_news(name,now):
         if not now-timedelta(days=3)<=seen<=now: continue
         urls.add(url); items.append({'title':title[:300],'url':url,'domain':parsed.hostname,'seen':seen.isoformat()})
     return {'status':'consulta completada','items':sorted(items,key=lambda x:x['seen'],reverse=True)[:6]}
+
+def news_error(exc):
+    # Safe diagnostic: never print raw exception, URL, headers or response body.
+    if isinstance(exc,urllib.error.HTTPError):
+        code=exc.code
+        if code==429: return 'GDELT: HTTP 429 (límite de consultas)',True
+        if code in (401,403): return f'GDELT: HTTP {code} (acceso rechazado)',True
+        if code==503: return 'GDELT: HTTP 503 (servicio no disponible)',True
+        return f'GDELT: HTTP {code}',False
+    if isinstance(exc,(TimeoutError,socket.timeout)): return 'GDELT: tiempo de espera agotado',False
+    if isinstance(exc,urllib.error.URLError):
+        if isinstance(exc.reason,(TimeoutError,socket.timeout)): return 'GDELT: tiempo de espera agotado',False
+        return 'GDELT: fallo de conexión',False
+    if isinstance(exc,json.JSONDecodeError): return 'GDELT: respuesta no JSON',False
+    if isinstance(exc,ValueError): return 'GDELT: formato no reconocido',False
+    return 'GDELT: error inesperado ('+type(exc).__name__+')',False
 
 def select_news_teams(fixtures,now,budget=24):
     ordered=sorted(fixtures,key=lambda f:(f[3],f[0]))
@@ -97,13 +114,27 @@ def build_context(base,now,key,fetch_pitch=get_pitch,fetch_news=get_news,delay=t
     # rotate the remaining matches by three-hour UTC slot. Never split a pair
     # solely because of the budget. No persistent cache; rotation is best effort.
     selected=select_news_teams(eligible,now)
-    attempted=0
+    attempted=0; consecutive_errors=0; stopped=False; diagnostics={}
     for tid in selected:
+        if stopped:
+            out['news'][tid]={'status':'consulta omitida: fuente suspendida en esta ejecución','items':[]}
+            continue
         attempted+=1
-        try: out['news'][tid]=fetch_news(teams[tid],clock())
-        except Exception: out['news'][tid]={'status':'fuente no disponible','items':[]}
+        try:
+            out['news'][tid]=fetch_news(teams[tid],clock())
+            consecutive_errors=0
+        except Exception as exc:
+            status,stop_now=news_error(exc)
+            diagnostics[status]=diagnostics.get(status,0)+1
+            out['news'][tid]={'status':status,'items':[]}
+            consecutive_errors+=1
+            # Stop immediately on access/rate limit, or after 3 consecutive errors.
+            # No same-run retry or attempt to circumvent source restrictions.
+            stopped=stop_now or consecutive_errors>=3
         print('Noticias:',teams[tid],out['news'][tid]['status'], 'titulares:',len(out['news'][tid]['items']),flush=True)
-        delay(6)
+        if not stopped: delay(6)
+    out['status']['news_diagnostics']=diagnostics
+    out['status']['news_stopped']=stopped
     for tid in teams:
         if tid not in out['news']:
             out['news'][tid]={'status':'fuera del límite de consultas de esta ejecución','items':[]}
@@ -118,6 +149,7 @@ def build_context(base,now,key,fetch_pitch=get_pitch,fetch_news=get_news,delay=t
 
 def main():
     base=json.loads((ROOT/'fixture_context.json').read_text()); now=utcnow();key=os.environ.get('PITCH_API_KEY','').strip()
+    print('SportIQ contexto V1.5.2: diagnóstico de GDELT; alineaciones sin cambios.',flush=True)
     context=build_context(base,now,key);target=ROOT/'site';target.mkdir(exist_ok=True)
     (target/'index.html').write_bytes((ROOT/'index.html').read_bytes())
     (target/'contexto_actual.json').write_text(json.dumps(context,ensure_ascii=False,separators=(',',':')))
