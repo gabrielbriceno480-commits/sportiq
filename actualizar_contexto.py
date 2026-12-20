@@ -14,7 +14,7 @@ def request_json(url,key=None):
     # Do not forward the API key on a redirect.
     class NoRedirect(urllib.request.HTTPRedirectHandler):
         def redirect_request(self,*args,**kwargs): return None
-    headers={'User-Agent':'SportIQ-context/1.5','Accept':'application/json'}
+    headers={'User-Agent':'SportIQ-context/1.5.1','Accept':'application/json'}
     if key: headers['X-API-KEY']=key
     req=urllib.request.Request(url,headers=headers)
     with urllib.request.build_opener(NoRedirect()).open(req,timeout=18) as res:
@@ -56,6 +56,19 @@ def get_news(name,now):
         urls.add(url); items.append({'title':title[:300],'url':url,'domain':parsed.hostname,'seen':seen.isoformat()})
     return {'status':'consulta completada','items':sorted(items,key=lambda x:x['seen'],reverse=True)[:6]}
 
+def select_news_teams(fixtures,now,budget=24):
+    ordered=sorted(fixtures,key=lambda f:(f[3],f[0]))
+    priority=ordered[:4]; rest=ordered[4:]
+    if rest:
+        offset=(int(now.timestamp())//10800)*8 % len(rest)
+        rest=rest[offset:]+rest[:offset]
+    chosen=[]; seen=set()
+    for f in priority+rest:
+        pair=list(dict.fromkeys(t for t in f[4:6] if t not in seen))
+        if len(seen)+len(pair)>budget: continue
+        chosen.extend(pair);seen.update(pair)
+    return chosen
+
 def build_context(base,now,key,fetch_pitch=get_pitch,fetch_news=get_news,delay=time.sleep,clock=utcnow):
     out={'schema':1,'snapshot':base['snapshot'],'updated':now.isoformat(),'lineups':{},'news':{},'status':{},'fixture_status':{},'fixture_scope':'Captura histórica; no actualiza el calendario ni las estadísticas.'}
     fixtures=sorted([f for f in base['fixtures'] if now<dt(f[3])<=now+timedelta(hours=48)],key=lambda f:f[3])[:60]
@@ -80,13 +93,24 @@ def build_context(base,now,key,fetch_pitch=get_pitch,fetch_news=get_news,delay=t
     teams={}
     for f in eligible:
         for t in f[4:6]: teams[t]=base['names'][f[1]][t]
-    # Bounded workload, nearest fixtures first, no paywall or API key for news.
-    for i,(tid,name) in enumerate(teams.items()):
-        if i>=24:
-            out['news'][tid]={'status':'fuera del límite de consultas de esta ejecución','items':[]};continue
-        try: out['news'][tid]=fetch_news(name,clock())
+    # Preserve the 24-team budget, prioritize the four nearest matches,
+    # rotate the remaining matches by three-hour UTC slot. Never split a pair
+    # solely because of the budget. No persistent cache; rotation is best effort.
+    selected=select_news_teams(eligible,now)
+    attempted=0
+    for tid in selected:
+        attempted+=1
+        try: out['news'][tid]=fetch_news(teams[tid],clock())
         except Exception: out['news'][tid]={'status':'fuente no disponible','items':[]}
+        print('Noticias:',teams[tid],out['news'][tid]['status'], 'titulares:',len(out['news'][tid]['items']),flush=True)
         delay(6)
+    for tid in teams:
+        if tid not in out['news']:
+            out['news'][tid]={'status':'fuera del límite de consultas de esta ejecución','items':[]}
+    out['status']['news_eligible_teams']=len(teams)
+    out['status']['news_attempted_teams']=attempted
+    out['status']['news_success_teams']=sum(v['status']=='consulta completada' for v in out['news'].values())
+    out['status']['news_items']=sum(len(v['items']) for v in out['news'].values())
     out['status']['fixtures_considered']=len(fixtures);out['status']['fixtures_eligible']=len(eligible)
     # Time at completion, after source observations; all are still filtered against kickoff on client.
     out['updated']=clock().isoformat()
@@ -97,5 +121,5 @@ def main():
     context=build_context(base,now,key);target=ROOT/'site';target.mkdir(exist_ok=True)
     (target/'index.html').write_bytes((ROOT/'index.html').read_bytes())
     (target/'contexto_actual.json').write_text(json.dumps(context,ensure_ascii=False,separators=(',',':')))
-    print('Contexto generado. Partidos considerados:',context['status']['fixtures_considered'],'con alineaciones:',len(context['lineups']),'equipos consultados:',len(context['news']))
+    print('Contexto generado. Partidos considerados:',context['status']['fixtures_considered'],'con alineaciones:',len(context['lineups']),'equipos elegibles:',context['status']['news_eligible_teams'],'equipos consultados:',context['status']['news_attempted_teams'],'consultas completadas:',context['status']['news_success_teams'],'titulares:',context['status']['news_items'],flush=True)
 if __name__=='__main__': main()
