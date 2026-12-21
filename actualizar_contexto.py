@@ -1,7 +1,9 @@
 """Contexto previo al partido, sin actualizar la base estadística. Python 3.11+.
-No publica claves ni descarga artículos completos. GDELT indexa titulares, no verifica bajas.
+No publica claves ni descarga artículos completos. Eyefootball RSS: titulares enlazados, no verifica bajas. GDELT desactivado.
 """
 import os, json, re, time, socket, unicodedata, urllib.request, urllib.parse, urllib.error
+import xml.etree.ElementTree as ET
+from email.utils import parsedate_to_datetime
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 ROOT=Path(__file__).resolve().parent
@@ -14,7 +16,7 @@ def request_json(url,key=None):
     # Do not forward the API key on a redirect.
     class NoRedirect(urllib.request.HTTPRedirectHandler):
         def redirect_request(self,*args,**kwargs): return None
-    headers={'User-Agent':'SportIQ-context/1.5.2','Accept':'application/json'}
+    headers={'User-Agent':'SportIQ-context/1.5.3','Accept':'application/json'}
     if key: headers['X-API-KEY']=key
     req=urllib.request.Request(url,headers=headers)
     with urllib.request.build_opener(NoRedirect()).open(req,timeout=18) as res:
@@ -37,41 +39,70 @@ def clean_lineups(raw,fixture):
 
 ALIASES={'Tottenham Hotspur':['Tottenham','Spurs'],'Newcastle United':['Newcastle United','Newcastle'],'Manchester United':['Manchester United','Man United'],'Manchester City':['Manchester City','Man City'],'Brighton & Hove Albion':['Brighton & Hove Albion','Brighton'],'Inter':['Inter Milan','Internazionale','Inter de Milán'],'Milan':['AC Milan'],'Bayern Munich':['Bayern Munich','Bayern München'],'Barcelona':['FC Barcelona','Barcelona'],'Universitario':['Universitario de Deportes','Universitario'],'ADT':['ADT Tarma','Asociación Deportiva Tarma'],'Melgar':['FBC Melgar','Melgar'],'Cusco':['Cusco FC'],'Lyon':['Olympique Lyonnais','Lyon'],'Paris Saint-Germain':['Paris Saint-Germain','PSG']}
 
-def get_news(name,now):
-    aliases=ALIASES.get(name,[name]); aliases=[x for x in aliases if len(norm(x))>=4]
-    if not aliases: return {'status':'nombre ambiguo','items':[]}
-    # Full-text keyword search plus conservative exact name in title. Do not infer injury from headlines.
-    query='('+ ' OR '.join('"'+a.replace('"','')+'"' for a in aliases)+') (football OR soccer OR futbol)'
-    if len(aliases)==1: query='"'+aliases[0].replace('"','')+'" (football OR soccer OR futbol)'
-    params={'query':query,'mode':'artlist','format':'json','maxrecords':25,'timespan':'3d','sort':'DateDesc'}
-    data=request_json('https://api.gdeltproject.org/api/v2/doc/doc?'+urllib.parse.urlencode(params,quote_via=urllib.parse.quote))
-    if not isinstance(data,dict) or not isinstance(data.get('articles'),list): raise ValueError('Formato no reconocido')
+# Public RSS feed with explicit republication permission when linking to originals:
+# https://www.eyefootball.com/rss/termsofuse.php
+RSS_URL='https://www.eyefootball.com/football_news.xml'
+
+def parse_rss(raw,now):
+    # Standard library parser, bounded input, no external entities/DTD.
+    if len(raw)>2_000_000 or re.search(br'<!\s*(DOCTYPE|ENTITY)',raw,re.I):
+        raise ValueError('XML no permitido')
+    root=ET.fromstring(raw)
+    channel=root.find('channel')
+    if channel is None: raise ValueError('RSS no reconocido')
     items=[]; urls=set()
-    for a in data['articles']:
-        title=str(a.get('title','')).strip(); url=str(a.get('url','')); parsed=urllib.parse.urlparse(url)
-        if parsed.scheme not in ('https','http') or not parsed.hostname or parsed.username or parsed.password or url in urls: continue
-        if not any(' '+norm(v)+' ' in ' '+norm(title)+' ' for v in aliases): continue
-        try: seen=datetime.strptime(a['seendate'],'%Y%m%dT%H%M%SZ').replace(tzinfo=UTC)
-        except (KeyError,ValueError,TypeError): continue
-        if not now-timedelta(days=3)<=seen<=now: continue
-        urls.add(url); items.append({'title':title[:300],'url':url,'domain':parsed.hostname,'seen':seen.isoformat()})
-    return {'status':'consulta completada','items':sorted(items,key=lambda x:x['seen'],reverse=True)[:6]}
+    for item in channel.findall('item'):
+        title=(item.findtext('title') or '').strip()
+        url=(item.findtext('link') or '').strip()
+        parsed=urllib.parse.urlparse(url)
+        if not title or parsed.scheme not in ('http','https') or parsed.hostname not in ('eyefootball.com','www.eyefootball.com') or parsed.username or parsed.password or url in urls: continue
+        try:
+            published=parsedate_to_datetime(item.findtext('pubDate') or '')
+            if published.tzinfo is None: continue
+            published=published.astimezone(UTC)
+        except (ValueError,TypeError,OverflowError): continue
+        if not now-timedelta(hours=72)<=published<=now: continue
+        urls.add(url)
+        items.append({'title':title[:300],'url':url,'domain':'Eyefootball','seen':published.isoformat(),'date_type':'publication','source':'Eyefootball RSS'})
+    return sorted(items,key=lambda x:x['seen'],reverse=True)
+
+def rss_fetch(now):
+    req=urllib.request.Request(RSS_URL,headers={'User-Agent':'SportIQ-context/1.5.3','Accept':'application/rss+xml, application/xml, text/xml'})
+    with urllib.request.urlopen(req,timeout=18) as res:
+        if urllib.parse.urlparse(res.geturl()).hostname not in ('www.eyefootball.com','eyefootball.com'): raise ValueError('redireccion no reconocida')
+        raw=res.read(2_000_001)
+    return parse_rss(raw,now)
+
+def rss_reader(fetch=rss_fetch):
+    # One request per workflow; all teams share the result. Cache failures too.
+    cache=[]
+    def get_news(name,now):
+        if not cache:
+            try: cache.append((fetch(now),None))
+            except Exception as exc: cache.append((None,exc))
+        items,exc=cache[0]
+        if exc is not None: raise exc
+        aliases=[a for a in ALIASES.get(name,[name]) if len(norm(a))>=4]
+        if not aliases: return {'status':'Eyefootball: nombre ambiguo','items':[]}
+        matches=[x for x in items if any(' '+norm(a)+' ' in ' '+norm(x['title'])+' ' for a in aliases)]
+        return {'status':'consulta completada','items':matches[:6]}
+    return get_news
 
 def news_error(exc):
     # Safe diagnostic: never print raw exception, URL, headers or response body.
     if isinstance(exc,urllib.error.HTTPError):
         code=exc.code
-        if code==429: return 'GDELT: HTTP 429 (límite de consultas)',True
-        if code in (401,403): return f'GDELT: HTTP {code} (acceso rechazado)',True
-        if code==503: return 'GDELT: HTTP 503 (servicio no disponible)',True
-        return f'GDELT: HTTP {code}',False
-    if isinstance(exc,(TimeoutError,socket.timeout)): return 'GDELT: tiempo de espera agotado',False
+        if code==429: return 'Eyefootball RSS: HTTP 429 (límite de consultas)',True
+        if code in (401,403): return f'Eyefootball RSS: HTTP {code} (acceso rechazado)',True
+        if code==503: return 'Eyefootball RSS: HTTP 503 (servicio no disponible)',True
+        return f'Eyefootball RSS: HTTP {code}',False
+    if isinstance(exc,(TimeoutError,socket.timeout)): return 'Eyefootball RSS: tiempo de espera agotado',False
     if isinstance(exc,urllib.error.URLError):
-        if isinstance(exc.reason,(TimeoutError,socket.timeout)): return 'GDELT: tiempo de espera agotado',False
-        return 'GDELT: fallo de conexión',False
-    if isinstance(exc,json.JSONDecodeError): return 'GDELT: respuesta no JSON',False
-    if isinstance(exc,ValueError): return 'GDELT: formato no reconocido',False
-    return 'GDELT: error inesperado ('+type(exc).__name__+')',False
+        if isinstance(exc.reason,(TimeoutError,socket.timeout)): return 'Eyefootball RSS: tiempo de espera agotado',False
+        return 'Eyefootball RSS: fallo de conexión',False
+    if isinstance(exc,json.JSONDecodeError): return 'Eyefootball RSS: respuesta no JSON',False
+    if isinstance(exc,(ValueError,ET.ParseError)): return 'Eyefootball RSS: formato no reconocido',False
+    return 'Eyefootball RSS: error inesperado ('+type(exc).__name__+')',False
 
 def select_news_teams(fixtures,now,budget=24):
     ordered=sorted(fixtures,key=lambda f:(f[3],f[0]))
@@ -86,7 +117,8 @@ def select_news_teams(fixtures,now,budget=24):
         chosen.extend(pair);seen.update(pair)
     return chosen
 
-def build_context(base,now,key,fetch_pitch=get_pitch,fetch_news=get_news,delay=time.sleep,clock=utcnow):
+def build_context(base,now,key,fetch_pitch=get_pitch,fetch_news=None,delay=time.sleep,clock=utcnow):
+    if fetch_news is None: fetch_news=rss_reader()
     out={'schema':1,'snapshot':base['snapshot'],'updated':now.isoformat(),'lineups':{},'news':{},'status':{},'fixture_status':{},'fixture_scope':'Captura histórica; no actualiza el calendario ni las estadísticas.'}
     fixtures=sorted([f for f in base['fixtures'] if now<dt(f[3])<=now+timedelta(hours=48)],key=lambda f:f[3])[:60]
     eligible=[]
@@ -110,10 +142,8 @@ def build_context(base,now,key,fetch_pitch=get_pitch,fetch_news=get_news,delay=t
     teams={}
     for f in eligible:
         for t in f[4:6]: teams[t]=base['names'][f[1]][t]
-    # Preserve the 24-team budget, prioritize the four nearest matches,
-    # rotate the remaining matches by three-hour UTC slot. Never split a pair
-    # solely because of the budget. No persistent cache; rotation is best effort.
-    selected=select_news_teams(eligible,now)
+    # All eligible teams use the same feed, without repeated network calls.
+    selected=list(teams)  # one shared RSS request, no per-team network budget
     attempted=0; consecutive_errors=0; stopped=False; diagnostics={}
     for tid in selected:
         if stopped:
@@ -132,7 +162,7 @@ def build_context(base,now,key,fetch_pitch=get_pitch,fetch_news=get_news,delay=t
             # No same-run retry or attempt to circumvent source restrictions.
             stopped=stop_now or consecutive_errors>=3
         print('Noticias:',teams[tid],out['news'][tid]['status'], 'titulares:',len(out['news'][tid]['items']),flush=True)
-        if not stopped: delay(6)
+        if not stopped: delay(0)
     out['status']['news_diagnostics']=diagnostics
     out['status']['news_stopped']=stopped
     for tid in teams:
@@ -149,9 +179,12 @@ def build_context(base,now,key,fetch_pitch=get_pitch,fetch_news=get_news,delay=t
 
 def main():
     base=json.loads((ROOT/'fixture_context.json').read_text()); now=utcnow();key=os.environ.get('PITCH_API_KEY','').strip()
-    print('SportIQ contexto V1.5.2: diagnóstico de GDELT; alineaciones sin cambios.',flush=True)
+    print('SportIQ contexto V1.5.3: Eyefootball RSS; GDELT desactivado; alineaciones sin cambios.',flush=True)
     context=build_context(base,now,key);target=ROOT/'site';target.mkdir(exist_ok=True)
-    (target/'index.html').write_bytes((ROOT/'index.html').read_bytes())
+    html=(ROOT/'index.html').read_text(encoding='utf-8')
+    # Update source and date labels in the deployed copy, not the repository HTML.
+    html=html.replace("fuente:'GDELT'", "fuente:'Eyefootball RSS'").replace('Titulares de GDELT de las últimas 72 horas.', 'Titulares de Eyefootball de las últimas 72 horas (RSS).').replace('Fecha de detección, no necesariamente de publicación.', 'Fecha de publicación indicada por la fuente.').replace(' · Detectado ${esc(x.seen)}',' · Publicado ${esc(x.seen)}')
+    (target/'index.html').write_text(html,encoding='utf-8')
     (target/'contexto_actual.json').write_text(json.dumps(context,ensure_ascii=False,separators=(',',':')))
     print('Contexto generado. Partidos considerados:',context['status']['fixtures_considered'],'con alineaciones:',len(context['lineups']),'equipos elegibles:',context['status']['news_eligible_teams'],'equipos consultados:',context['status']['news_attempted_teams'],'consultas completadas:',context['status']['news_success_teams'],'titulares:',context['status']['news_items'],flush=True)
 if __name__=='__main__': main()
