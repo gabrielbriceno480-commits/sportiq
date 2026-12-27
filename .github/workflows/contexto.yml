@@ -1,36 +1,56 @@
-name: SportIQ contexto y publicación
+name: SportIQ estadísticas, contexto y publicación
 on:
   workflow_dispatch:
   schedule:
-    - cron: '17 */3 * * *'
+    - cron: '7,22,37,52 * * * *'
 permissions:
   contents: read
-  pages: write
-  id-token: write
 concurrency:
   group: sportiq-pages
   cancel-in-progress: false
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      pages: write
+      id-token: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: main
       - uses: actions/configure-pages@v5
-      - name: Actualizar contexto
+      - name: Actualizar resultados e historial
         env:
           PITCH_API_KEY: ${{ secrets.PITCH_API_KEY }}
-        run: python3 actualizar_contexto.py
+        run: python3 -u actualizar_estadisticas.py
+      - name: Guardar historial permanente
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -- historial_auto.json
+          if ! git diff --cached --quiet; then
+            git commit -m 'SportIQ: historial incremental'
+            git push origin HEAD:main
+          fi
       - uses: actions/upload-pages-artifact@v4
         with:
           path: site
   deploy:
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - name: Publicar
+        id: deployment
+        uses: actions/deploy-pages@v4
+
         id: deployment
         uses: actions/deploy-pages@v4
